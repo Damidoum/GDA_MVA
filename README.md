@@ -25,7 +25,7 @@ Environment: Set up a Datalab VS Code environment configured with Python and GPU
    Clone the project repository and change into the directory:
 
    ```bash
-   git clone [https://github.com/Damidoum/dMaSIF.git](https://github.com/Damidoum/dMaSIF.git)
+   git clone https://github.com/Damidoum/dMaSIF.git
    cd dMaSIF
    ```
 
