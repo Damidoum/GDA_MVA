@@ -219,6 +219,7 @@ __marimo__/
 *.ind
 *.lof
 *.lot
+*.log
 *.out
 *.toc
 *.fls
