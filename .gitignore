@@ -235,3 +235,5 @@ main.pdf
 # latex template folder
 latex/acm_siggraph_templates
 
+.DS_Store
+latex/.DS_Store
