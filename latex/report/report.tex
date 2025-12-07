@@ -20,6 +20,11 @@
 \setcopyright{none}              % Remove ACM copyright
 \acmConference[]{}{}{}           % Remove ACM conference note
 
+% IMPORTS
+\usepackage{tikz}
+\usetikzlibrary{positioning, shapes.geometric, arrows.meta}
+
+
 % ---------------------------------------------------------
 % BEGIN DOCUMENT
 % ---------------------------------------------------------
@@ -43,6 +48,18 @@ A short, high-level summary of the paper, your focus, and your contributions.
     \item What alternative methods existed before this work?
     \item Why is this approach interesting or superior?
 \end{itemize}
+
+
+
+
+\begin{figure*}[ht]
+    \centering
+    \input{figures/fig_dmasif_architecture.tex}
+    \caption{Architecture of the MLP used in our experiments.}
+    \label{fig:mlp}
+\end{figure*}
+
+
 
 % ---------------------------------------------------------
 % 2. MAIN CONTENT (5 points)
@@ -124,7 +141,5 @@ Summarize:
 % ---------------------------------------------------------
 % Bibliography
 % ---------------------------------------------------------
-\bibliographystyle{ACM-Reference-Format}
-\bibliography{references}
 
 \end{document}
