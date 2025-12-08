@@ -133,7 +133,7 @@ especially:
 \end{itemize}
 
 \section{Context}
-
+\textbf{TODO}: maybe move a part of the comment into Limitations.
 \subsection{Protein surfaces}
 
 A protein structure can be viewed at three levels of abstraction:
@@ -157,7 +157,37 @@ preprocessing steps (adding hydrogens, missing residues, protonation states).
 \textbf{TODO}: idea + strengths/limitations
 
 
+\subsection{Applications}
+
+We present methods that have the following applications:
+
+TODO: short description
+
+\paragraph{Ligand pocket classification.}
+
+
+\paragraph{PPI site prediction.}
+
+\paragraph{Partner search / docking.}
+
+
 \section{MaSIF: geodesic CNNs on molecular meshes}
+
+\subsection{How meshes are built}
+MaSIF first protonates the structure, then feeds atom centers and radii to MSMS, 
+which constructs the classical solvent-excluded surface (SES) by rolling a 1.5 Å 
+water probe around the union of spheres and triangulating the resulting boundary at a 
+target density ($\sim 3$), followed by mesh regularization to $\sim 1 \text{\AA}$ resolution. 
+
+$$\partial\Big[\big(\bigcup_k B(a_k,r_k)\big) \oplus B(0,r_p)\Big] \ominus B(0,r_p)$$
+
+i.e. a dilation of the atomic spheres by ($r_p$) followed by an inward offset. 
+Geometrically, this yields a smooth envelope that closely follows exposed atoms, 
+rounds off narrow crevices where water cannot fit, and seals off buried micro-cavities; 
+the resulting SES is then triangulated by MSMS at a chosen vertex density (e.g. 3 vertices/($\text{\AA}^2$)).
+An interesting remark comes from SOURCE (masif's supplement). It mentions artifacts in the
+MaSIF's ground-truth meshes from MSMS when proteins have parts with missing densities.
+  
 
 \subsection{Surface representation and geodesic patches}
 
@@ -205,20 +235,6 @@ The main computational challenge is to efficiently extract geodesic patches.
 TO that end, MaSIF uses Dijkstra’s algorithm to compute geodesic distances
 (TODO: precomputation ? representation of mesh).
 
-\subsection{Applications}
-
-TODO: should we detail applications here or before ?
-
-MaSIF uses this surface fingerprint in three supervised tasks:
-
-TODO: short description
-
-\paragraph{Ligand pocket classification.}
-
-
-\paragraph{PPI site prediction.}
-
-\paragraph{Partner search / docking.}
 
 \subsection{Limitations of MaSIF}
 
@@ -237,7 +253,7 @@ These motivate the design of dMaSIF.
 \section{dMaSIF: fast end-to-end learning on protein surfaces}
 
 dMaSIF tackles the same tasks as MaSIF but removes surface meshes and
-hand-crafted fields. Instead, its only input is an \textit{atomic point cloud}:
+hand-crafted features. Instead, its only input is an \textit{atomic point cloud}:
 3D coordinates of atoms, each tagged with an element type and an associated 
 van der Waals–like radius. From this it constructs an implicit smooth surface
 and samples it as an oriented point cloud. 
@@ -264,20 +280,20 @@ distance: negative inside the protein, positive outside.
 The molecular surface is then defined as the level set
 $\{x : \text{SDF}(x)=r\}$ for a radius $r\approx1.05\,$\AA.
 
-This formulation is smooth everywhere, robust to small perturbations of
-atom positions, differentiable with respect to all $a_k$, and a good
-surrogate for the physical surface.
+The surface defined with this level set is smooth everywhere, differentiable with respect to all $a_k$,
+and fast to compute.
+TODO: say more ?
 
 \subsection{Sampling and cleaning the surface}
 
 The surface is sampled in four steps:
 
 \begin{enumerate}
-  \item \textbf{Random initialization.} For each atom $a_k$, $B$ points
-    are drawn from a 3D Gaussian centred at $a_k$ with variance
-    proportional to $r^2$, producing $N=AB$ initial samples.
+  \item \textbf{Random initialization.} For each atom $a_k$, $B=20$ points
+    are drawn as $x_0 \sim \mathcal{N}\!\left(\mu=a_k,\; \sigma=10\,\text{\AA}\right) \in \mathbb{R}^3$, 
+    producing $N=AB$ initial samples. At this points, they are not at all on the surface
   \item \textbf{Gradient descent onto the level set.}
-    Samples are iteratively updated by
+    Samples are iteratively updated by gradient descent as:
     \[
       x_{t+1} = x_t - (\text{SDF}(x_t)-r)\,\nabla_x \text{SDF}(x_t),
     \]
@@ -292,18 +308,37 @@ The surface is sampled in four steps:
 \end{enumerate}
 
 The result is a smooth, watertight, oriented surface point cloud
-$\{(x_i,\hat n_i)\}$ computed on the fly from atoms, with no explicit
+$\{(x_i,\hat n_i)\}_i$ computed on the fly from atoms, with no explicit
 meshing.
+
+An illustration of the surface as level set and the gradient field
+near the level set is  of
+the MSE shown in
+Fig.~\ref{fig:dmasif_surface}. The colormap shows the value 
+of $SDF(x)$
 
 \textbf{TODO}: analyze wether all those steps are differentiable wrt to atoms.
 IMO the sampling and filtering steps are not. MB we need a trick
 like stop gradient.
 
+An conceptually important claim of the paper is that the whole pipeline 
+is differentiable. However, this particular step of sampling the surface cannot
+be immediately considered as differentiable. Steps (1) and (3) are problematic.
+The sampling step can be reparametrized as a function of random seeds and atoms:
+\[
+x_0^{(k,b)} = a_k + 10\,\varepsilon^{(k,b)},\quad \varepsilon \sim \mathcal{N}(0,I).
+\]
+The noise $\varepsilon$ is non-differentiable, but it is treated as \emph{fixed randomness}; 
+the mapping $a_k \mapsto x_0^{(k,b)}$ is just an affine shift.
+Thus, for a given sample, gradients can flow through the identity function: $\partial x_0 / \partial a_k = I$.
+
+
+
 % include image
 \begin{figure}[t]
     \centering
     \includegraphics[width=0.9\linewidth]{figures/sdf_mse_loss_grad_w_atoms.png}
-    \caption{Gradient of MSE on SDF. \textbf{TODO}: rescale x and y ticks + add atom types and radii}
+    \caption{Gradient of $(SDF(x) - r)^2$ near level set $r=1.05\,$\AA.}
     \label{fig:dmasif_surface}
 \end{figure}
 
@@ -319,14 +354,13 @@ The procedure is:
   \item \textbf{Normal smoothing.} Normals are smoothed with a
     Gaussian kernel of width $12\,$\AA, which reduces noise and
     produces a continuous vector field.
-  \item \textbf{Duff frame construction.} Given a unit vector
+  \item \textbf{Local coordinate frame construction.} Given a unit vector
     $\hat n_i=(x,y,z)$, a closed-form formula due to Duff et al.\ yields
     two orthonormal tangents $\hat u_i,\hat v_i$ that vary smoothly with
-    $\hat n_i$ and avoid singularities at the poles. This gives a
-    canonical local orthonormal basis up to an in-plane rotation. The main 
-    technical challenge of this step is to make it fast and numerically stable;
-    especially avoiding square roots, normalization and branching in inner loops.
-    of this step. \textbf{TODO}: highlight challenges. Comparison to cross product method on fibonacci sphere ?
+    $\hat n_i$ and avoid singularities at the poles. Let
+    $s = \operatorname{sign}(z)$, $a = -1/(s + z)$, and $b = a x y$, then
+    $$\hat{\mathbf{u}}_i = \left[1 + s a x^2, s b, -s x\right], \quad \hat{\mathbf{v}}_i = \left[b, s + a y^2, -y\right]$$
+    This gives a canonical local orthonormal basis up to an in-plane rotation.
   \item \textbf{Orientation by a learned potential.} To fix the remaining
     in-plane ambiguity, a scalar potential $P_i$ is predicted from local
     features via a small MLP. Idea comes from SOURCE. Its tangent gradient
@@ -337,20 +371,42 @@ The procedure is:
     across the surface and robust to sampling.
 \end{enumerate}
 
+ The main 
+technical challenge of the construction of the local coordinate frame 
+is to make it \emph{fast and numerically stable};
+especially avoiding square roots, normalization and branching in inner loops.
+of this step. The idea of Duff et al. is to derive a closed-form formula for
+the tangent vectors as a function of the normal coordinates, by
+computing the first two columns of a specific rotation matrix taking the z-axis
+to $\hat n$. We note the formulas do not involve any square root or normalization,
+assuming the normal is already a unit vector.
+
+\textbf{TODO}: highlight challenges. Comparison to cross product method on fibonacci sphere ?
+
+An illustration of the local frames computed with Duff is shown in
+Fig.~\ref{fig:dmasif_frames}, at the exception the 
+tangent planes are not uniformly oriented with a learned potential.
+
 % include image
 \begin{figure}[t]
     \centering
     \includegraphics[width=0.9\linewidth]{figures/local_coords_system.png}
-    \caption{Local tangent frames on a protein surface, WITHOUT orientation by learned potential.
-    Yellow sphere is local neighborhood of radius 3\,\AA. Arrows are normal (blue), tangent (red) and tangent (green) vectors.
-    TODO: rescale figure is 2:1}
+    \caption{Local tangent frames on the surface of ubiquitin (PDB ID: 1UBQ), \emph{without} orientation by learned potential.
+    Yellow sphere is local neighborhood of radius 3\,\AA. Arrows are normal (blue), tangent (red) and tangent (green) vectors.}
     \label{fig:dmasif_frames}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/duff_vs_cross_product.png}
+    \caption{}
+    \label{fig:duff_vs_cross}
 \end{figure}
 
 \subsection{Chemical features from atoms}
 
 The chemical features are learned for each task.
-For each surface point $x_i$, chemical descriptors are built from nearby
+For each sampled surface point $x_i$, chemical descriptors are built from nearby
 atoms:
 
 \begin{enumerate}
@@ -508,16 +564,64 @@ on-the-fly surface generation and KeOps-based convolutions.
     \end{tabular}
 \end{table*}
 
+\subsection{Limitations of dMaSIF}
+
+\section{Physics-informed docking with learned surface fingerprints (PhyDock)}
+For brevity, we refer to this method as PhyDock in the following.
 
 
+\subsection{Limitations of PhyDock}
+
+
+\section{Open Questions}
 
 \section{Conclusion}
 \textbf{TODO}
 
 %bibliography
 \bibliographystyle{ACM-Reference-Format}
-\bibliography{report/references}
+\bibliography{references}
 
 %appendix
+\appendix
+\section{Appendix}
+TODO: rewrite 2 columns
+\subsection{Link between soft min distance and SDF}
+Why does $\text{SDF}(x)$ approximate $(\min_k |x-a_k|)$ ?
+Consider the case where all atoms have the same radius $\sigma_k=\tau$.
+Then let $y_k=|x-a_k|$, let $m= \min_k y_k$ reached at $k^*$, and write:
+\[
+\sum_k e^{-y_k/\tau}
+= e^{-m/\tau}\Bigl(1 + \sum_{k\neq k^*} e^{-(y_k - m)/\tau}\Bigr),
+\]
+So
+\[
+-\tau \log\!\Bigl(\sum_k e^{-y_k/\tau}\Bigr)
+= m - \tau \log\!\Bigl(1 + \sum_{k\neq k^*} e^{-(y_k - m)/\tau}\Bigr).
+\]
+
+Now:
+\begin{itemize}
+\item All gaps $(y_k - m) \ge 0$.
+\item So each term $e^{-(y_k-m)/\tau} \le 1$.
+\end{itemize}
+
+Hence
+\[
+0 \;\le\; \tau \log\!\Bigl(1 + \sum_{k\neq k^*} e^{-(y_k - m)/\tau}\Bigr)
+\;\le\; \tau \log A,
+\]
+so
+\[
+m - \tau\log A \;\le\; \tilde d_\tau(x) \;\le\; m.
+\]
+
+As $\tau \to 0^+$, the correction term $\tau\log A \to 0$, so
+\[
+\tilde d_\tau(x) \longrightarrow \min_k |x-a_k|.
+\]
+
+And in this simpler case, for fixed small $\tau$, you get a \emph{smooth, differentiable} approximation of the minimum.
+
 
 \end{document}
