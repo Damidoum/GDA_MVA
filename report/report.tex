@@ -1,0 +1,736 @@
+\documentclass[sigconf]{acmart}
+\usepackage{hyperref}
+\usepackage{cleveref}
+\usepackage{enumitem}
+%comments
+\newcommand{\cD}[1]{\textcolor{red}{[Damien: #1]}}
+\newcommand{\cJ}[1]{\textcolor{green}{[Jules: #1]}}
+\newcommand{\cA}[1]{\textcolor{pink}{[Alexandre: #1]}}
+\newcommand{\TODO}{\textcolor{red}{[\textbf{TODO}]}}
+\newcommand{\VAGUE}{\textcolor{red}{[\textbf{VAGUE}]}}
+\newcommand{\SOURCE}{\textcolor{red}{[\textbf{SOURCE}]}}
+\newcommand{\NEW}{\textcolor{green}{[\textbf{NEW}]}}
+
+%shortcuts
+\DeclareMathOperator{\SE}{SE}
+
+% ---------------------------------------------------------
+% Metadata (update these before submission)
+% ---------------------------------------------------------
+\title{General protein surface embeddings for functionality prediction}
+\author{Alexandre Ducorroy}
+\authornote{in alphabetical order}
+\email{alexandre.ducorroy@eleves.enpc.fr}
+\affiliation{
+  \institution{ENPC - ENS Paris Saclay}
+}
+
+\author{Damien Rouchouse}
+\email{damien.rouchouse@etu.minesparis.psl.eu}
+\authornotemark[1]
+\affiliation{
+  \institution{Mines Paris - ENS Paris Saclay}
+}
+
+\author{Jules Royer}
+\email{jules.royer@etu.minesparis.psl.eu}
+\authornotemark[1]
+
+\affiliation{
+  \institution{Mines Paris - ENS Paris Saclay}
+}
+
+\renewcommand{\shortauthors}{Alexandre Ducorroy, Damien Rouchouse, Jules Royer}
+
+% Remove ACM default footers if you want (optional)
+\settopmatter{printacmref=false} % Remove citation footnote
+\setcopyright{none}              % Remove ACM copyright
+\acmConference[]{}{}{}           % Remove ACM conference note
+
+
+% IMPORTS
+\usepackage{tikz}
+\usetikzlibrary{positioning, shapes.geometric, arrows.meta}
+
+
+% ---------------------------------------------------------
+% BEGIN DOCUMENT
+% ---------------------------------------------------------
+\begin{document}
+\begin{abstract}
+
+Protein–protein and protein–ligand interactions are driven by the
+three-dimensional geometry and physico-chemical properties of
+molecular surfaces. Classical approaches to interaction prediction rely
+either on sequence homology or on physics-based docking pipelines that
+are computationally expensive and difficult to scale to large
+screening campaigns. A complementary line of work treats a protein as a
+geometric object, represents its solvent-excluded surface as a
+manifold, and learns local "fingerprints" on this surface with
+geometric deep learning.
+
+This report analyses three closely related methods that instantiate this last
+idea at increasing levels of sophistication: (i) MaSIF, which employs
+geodesic convolutional networks on meshes to derive local surface
+descriptors; (ii) dMaSIF, which replaces meshes with an oriented point
+cloud obtained from an implicit distance field and introduces fast
+quasi-geodesic convolutions; and (iii) a physics-informed model for
+rigid protein docking that embeds dMaSIF-style descriptors into an
+energy-based framework on surface pairs. 
+
+\end{abstract}
+
+\maketitle
+
+\section{Introduction}
+Proteins interact with other proteins, nucleic acids, and small molecules through their \emph{surfaces}. This interface acts as the decision boundary for biological specificity. For example, distinguishing between two very similar molecules (such as NAD and NADP) or recognizing a specific immune partner relies entirely on subtle variations in local shape and chemical features, such as charge distribution or hydrophobicity. From a geometric viewpoint, most of the signal required for these predictions lives on a two-dimensional manifold embedded in $\mathbb{R}^3$. Therefore, the core computational challenge is to learn a mapping from this geometric surface to a functional prediction: identifying \emph{where} a binding site is located and \emph{which} partner it interacts with.
+
+\paragraph{Classical approaches.}
+Historically, interaction prediction problems have been tackled in two
+main ways. First, \emph{homology-based methods} transfer annotations between
+evolutionarily related proteins: if a new protein is similar in sequence
+and structure to a known binder, one assumes similar function.
+Second, docking is a computational simulation technique used to predict the preferred
+orientation of one molecule (the ligand) when bound to another (the receptor or protein).
+Methods such as PatchDock \cite{Schneidman-Duhovny_Inbar_Nussinov_Wolfson_2005} and
+ZDock \cite{Pierce_Wiehe_Hwang_Kim_Vreven_Weng_2014} represent molecular surfaces as
+polygonal meshes or grids, generate a large number of rigid-body
+poses, and rank them using hand-crafted geometric and energetic scores.
+
+These pipelines remain the workhorse of structural biology, but they
+have strong limitations:
+\begin{enumerate}
+    \item they require substantial engineering and preprocessing
+(surface generation, electrostatics), 
+    \item they lack learnability, as hand-designed scoring functions cannot easily adapt to new data distributions or capture complex, non-linear correlations that data-driven approaches could exploit
+    \item they are constrained by the rigid-body assumption, often neglecting protein flexibility.
+\end{enumerate}
+
+
+
+\paragraph{Geometric Deep Learning.} The three papers studied here propose a paradigm shift to overcome some of these limitations. Instead of relying on evolutionary history or fixed physical models, they apply deep learning directly on the surface manifold. The core innovation is to learn the features from the raw geometric data rather than defining them by hand. This approach is part of \emph{Geometric Deep Learning}, which generalizes neural network operations (such as convolutions) to non-Euclidean domains.
+
+\paragraph{Scope of this report.}
+The focus is on three papers that progressively refine this idea:
+
+\begin{itemize}[leftmargin=*]
+  \item \textbf{MaSIF} \label{MaSIF} \cite{masif2019} introduces the idea of
+        learning on molecular surfaces using geodesic convolutions on a
+        precomputed mesh with hand-crafted chemical and geometric features.
+  \item \textbf{dMaSIF}\label{dMaSIF} \cite{Sverrisson_2021} removes the mesh and
+        most preprocessing. It constructs a smooth implicit surface
+        from the atomic point cloud, samples it on the fly as an
+        oriented point cloud, and defines fast quasi-geodesic
+        convolutions.
+  \item \textbf{Physics-informed docking} \label{pinns} \cite{Sverrisson_Feydy_2022} predicts not only docking sites, but also the transformation of $\SE(3)$ associated with it. It uses a dMaSIF-like surface representation into an energy-based model, combining learned surface fingerprints with simple physical priors. For brevity we refer to this method as \emph{PhyDock}.
+\end{itemize}
+
+The goal here is to focus on qualitative understanding of the core ideas,
+especially:
+
+\begin{itemize}[leftmargin=*]
+  \item how the surface representation evolves (mesh $\to$ implicit
+        level set $\to$ oriented point cloud),
+  \item how local geometry is defined,
+  \item what physical information is encoded or ignored.
+\end{itemize}
+
+\section{Context}
+
+To apply geometric deep learning to proteins, let us first define the input domain. \paragraph{Protein Data Bank (PDB)}
+Protein Data Bank (PDB) serves as a primary global repository for 3D macromolecular structures derived mainly from X-ray crystallography and Cryo-EM. Raw PDB data requires rigorous preprocessing to be suitable for surface-based geometric deep learning. Standard steps include:
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Cleaning}: Removal of crystallographic water and ions.
+    \item \textbf{Protonation}: Explicit addition of hydrogen atoms to compute accurate electrostatic potentials. 
+\end{itemize}
+
+\paragraph{From Atoms to Surfaces} Once preprocessed, a protein structure can be modeled at three levels of abstraction:
+\begin{enumerate}
+  \item \textbf{Atoms:} coordinates and chemical types.
+  \item \textbf{Surface:} the solvent-excluded or van der Waals surface,
+        a 2D manifold in $\mathbb{R}^3$ that mediates interactions.
+  \item \textbf{Descriptors:} numerical features on the surface encoding
+        shape, curvature, electrostatics, hydrophobicity, etc.
+\end{enumerate}
+
+\subsection{Tasks}
+\label{subsec:tasks}
+We focus on methods designed to tackle three fundamental tasks in structural biology, ranging from local property prediction to global interaction modelling.
+
+\paragraph{Ligand pocket classification}
+This task aims to identify and characterize binding sites for small molecules (ligands) on a protein surface. This serves as a benchmark for the model's ability to learn high-level chemical fingerprints that correlate with binding specificity.
+
+\paragraph{Protein-Protein Interaction (PPI) site prediction}
+This is a binary classification task: for every point on the protein surface, the model must predict whether it belongs to an interface with another protein. Unlike deep ligand pockets, PPI interfaces are often large, flat, and hydrophobic, making them harder to distinguish from the rest of the surface. This task tests the model's sensitivity to subtle geometric features. For PPI site prediction, positive interface points typically represent only ~10–15\% of the surface, which makes metrics such as accuracy misleading and motivates ROC-AUC and balanced accuracy.
+
+\paragraph{Partner search and Docking}
+These represent the ultimate goal of interaction modelling.
+\begin{itemize}[leftmargin=*]
+    \item \textit{Partner search} involves identifying the correct binding partner for a protein from a large database of decoys, relying on the complementarity of their learned surface fingerprints.
+    \item \textit{Docking} goes further by predicting the specific 3D rigid transformation that aligns two proteins into their biologically active complex.
+\end{itemize}
+
+\begin{table}[h]
+    \centering
+    \begin{tabular}{lccc}
+        \toprule
+        Task & MaSIF & dMaSIF & PhyDock \\
+        \midrule
+        Ligand pocket classification    & \checkmark & \checkmark & \times \\
+        PPI site prediction             & \checkmark & \checkmark & \times \\
+        Partner search                  & \checkmark & \checkmark & \checkmark \\
+        Docking (rigid pose prediction) & \times     & \times     & \checkmark \\
+        \bottomrule
+    \end{tabular}
+    \caption{Tasks addressed by the three methods compared in this report.}
+    \label{tab:tasks_methods}
+\end{table}
+
+
+\subsection{Classical baselines: Binding and Docking}
+Docking methods such as PatchDock\cite{Schneidman-Duhovny_Inbar_Nussinov_Wolfson_2005} and ZDock\cite{Pierce_Wiehe_Hwang_Kim_Vreven_Weng_2014} aim to predict the way two proteins will interact by fitting their shapes together. PatchDock is based on geometric surface matching, making it fast for large molecules but it does not take advantage of any physical feature. ZDock relies on a detailed scoring that includes electrostatics features but is more demanding in terms of computational resources. 
+
+Beyond mesh- and surface-based pipelines, interaction prediction has also been tackled with voxel-based 3D CNNs, SE(3)-equivariant graph networks operating on atomic graphs, and sequence-only transformers that bypass explicit structure.
+
+
+\section{MaSIF: geodesic CNNs on molecular meshes}
+\subsection{Surface representation and geodesic patches}
+\paragraph{Surface representation}
+MaSIF starts from a solvent-excluded surface mesh of the protein, typically computed with a MSMS procedure detailed in \Cref{app:mesh}. Each
+vertex carries five scalar features:
+\begin{itemize}[leftmargin=*]
+  \item \emph{geometry}: shape index and a distance-dependent curvature measure,
+  \item \emph{chemistry}: hydropathy, electrostatic potential and hydrogen bond donor / acceptor flags.
+\end{itemize}
+
+\paragraph{Extraction of features as patches} For a surface vertex $x_i$, MaSIF defines a geodesic disk of radius $r\approx 9\text{\AA} -12 \text{\AA}$ by including all mesh vertices within geodesic distance $d_g(x_i,x_j)\le r$.
+These patches are parameterized by geodesic polar coordinates:
+for each neighbour $x_j$ one computes a radial coordinate
+$\rho_{ij}=d_g(x_i,x_j)$ and an angular coordinate $\theta_{ij}$ in a
+local tangent frame. Because the surface lacks a canonical tangent
+orientation, the angular origin is arbitrary.\\
+
+At the end of this step, a bank of patches is stored, each patch containing features of each point within it. 
+
+\subsection{Soft polar grid and geodesic convolution}
+
+The key idea to extract an expressive embedding of the protein is to generalize image convolutions to these surface patches. MaSIF introduces a \emph{learned soft polar grid}.
+
+For a patch centered at surface piont $x_i$, all neighbors $x_j \in \mathcal N(i)$ are first mapped to \emph{geodesic polar coordinates} $\Phi(x_j)=(\rho_j,\theta_j)$ in the local tangent plane.
+On this $(\rho_j,\theta_j)$ plane ,the model defines $K$ Gaussian functions with \emph{learnable}, global centers $c_k \in \mathbb{R}^2$ and widths $\sigma_k > 0$, shared across all patches. Each Gaussian acts as a
+``soft pixel'' that aggregates nearby features:
+\[
+g_k^{(i)} \;=\; 
+\sum_{j\in\mathcal N(i)}
+\exp\!\left(
+    -\frac{\|\Phi(x_j)-c_k\|^2}{2\sigma_k^2}
+\right) f_j ,
+\]
+where $f_j$ is the feature vector at surface point $x_j$.
+The collection $\{g_k^{(i)}\}_{k=1}^K$ is then reshaped into a regular
+polar grid (radial $\times$ angular bins) and treated as a small image patch,
+on which a standard 2D convolution is applied. In this way, MaSIF converts an
+irregular geodesic neighborhood on the mesh into a \emph{learned,softly-binned image}.
+
+
+To reduce the influence of the arbitrary choice of angular origin, MaSIF rotates the
+patch $K$ times and applies the same filter bank to each rotated
+version, then max-pools over rotations.\\
+
+The convolution filters are then learned using backpropagation on a task of interest (see \Cref{subsec:tasks}).
+
+\subsection{Limitations of MaSIF}
+Despite its novelty, MaSIF suffers from significant bottlenecks, which we analyze below.
+
+\paragraph{Computational cost}
+The explicit construction of geodesic patches is computationally expensive. First, it requires a heavy preprocessing including the computation of surface meshes, curvature, electrostatics and hydropathy.
+Second, it requires running Dijkstra’s algorithm for every vertex on the mesh to compute geodesic distances, followed by the explicit storage of the bank of patches. This adds a severe computational and memory cost, limiting the scaling to large datasets.
+
+\paragraph{Approximate Rotation Invariance} 
+Another key issue of MaSIF is the arbitrary choice of the direction used to compute the angular coordinates. The lack of rotation invariance of this direction is not fully addressed by max-pooling over several rotations. We noticed that the mean cosine similarity between a reference fingerprint and arbitrarily rotated patches was roughly 0.99. For some patches, the cosine similarity between fingerprints dropped to 0.84 indicating that some fingerprints are affected by the choice of the direction. Moreover, this leads to significant differences on the predictions of the downstream model. 
+
+We then investigated how the number of applied rotations affects rotation invariance. Our results indicate that the training procedure strongly relies on the number of rotations used for patch augmentation. Altering this number led to noticeably poorer performance in terms of ROC AUC. As illustrated in \Cref{fig:rotation_invariance}, where we used a model initially pretrained on 4 rotations of the patches, we noticed that the cosine similarity starts decreasing when changing this parameter. Intuitively, we expect the model to be more robust when adding rotation. However, we noticed that this setting influenced the training process and degraded the performance.
+\begin{figure}
+\centering
+\includegraphics[width=\linewidth]{figures/rotations.png}
+\caption{Mean cosine similarity between a reference fingerprint and the fingerprint of a rotated patch as a function of the number of internal rotations.}
+\label{fig:rotation_invariance}
+\end{figure}
+
+These motivate the design of dMaSIF.
+
+\section{dMaSIF: fast end-to-end learning on protein surfaces}
+
+dMaSIF tackles the same tasks as MaSIF but eliminates the need for surface meshes and hand-crafted preprocessing. Instead, it operates directly on the raw \emph{atomic point cloud} (coordinates and atom types).
+The architecture proceeds in four distinct stages, which we detail in the following subsections: 
+\begin{itemize}[leftmargin=*]
+    \item \textbf{Generation of the point cloud (\Cref{subsec:point_cloud}):} First, it constructs a smooth surface point cloud on the fly.
+    \item \textbf{Defining the geometry (\Cref{subsec:geometry}):} Second, it defines a novel geometry based on quasi-geodesic computation. 
+    \item \textbf{Input Features (\Cref{subsec:features}):} Third, it populates this domain with signal by computing chemical and geometric descriptors directly on the points.
+    \item \textbf{Quasi-Geodesic Convolution (\Cref{subsec:conv}):} Finally, it processes these features using a novel quasi-geodesic convolution operator to learn task-specific patterns.
+\end{itemize}
+
+\subsection{Generation of the point cloud}
+\label{subsec:point_cloud}
+\subsubsection*{Implicit surface as a smooth distance function}
+A central idea in dMaSIF is that the solvent-excluded molecular surface
+can be represented as a \emph{level set} of a smooth scalar field,
+rather than through an explicit mesh.  
+Following the classical interpretation of the $\mathrm{log}$-$\mathrm{sum}$-$\mathrm{exp}$
+operator as a differentiable approximation of the minimum
+\cite{Blinn_1982}, each atom center $a_k \in \mathbb{R}^3$
+contributes an exponential potential weighted by its radius $\sigma_k$.
+The resulting soft distance function is defined as
+
+\[
+\mathrm{SDF}(x) = -\sigma(x)\,\log\left(
+  \sum_{k=1}^A \exp\left(-\frac{\|x-a_k\|}{\sigma_k}\right)
+\right),
+\]
+
+Where $\sigma(x)$ is a local average of the radii with weights
+$\exp(-\|x-a_k\|/\sigma_k)$. This is a smoothed version of the minimum distance to any atom, and behaves like a van der Waals / solvent-excluded
+distance: negative inside the protein, positive outside. 
+\footnote{See \Cref{app:SDF} for a brief derivation that elucidates how the soft distance field $\mathrm{SDF}$ operates as a smooth approximation of the minimum distance to the set of atomic centers.}
+
+\noindent The molecular surface is then defined as the level set $\{x : \mathrm{SDF}(x)=r\}$ for a radius $r=1.05\,$\AA.
+
+\paragraph{Advantage of the method}
+The surface defined with this level set is smooth everywhere, differentiable with respect to both sampled points $x_i$ and atom centers $a_k$,
+and is fast to compute as it benefits from optimized implementations of the log-sum-exp operation.
+
+\subsubsection*{Sampling and cleaning the surface}
+Now that we have a mathematical expression of the surface, we need to sample points on it, this is done in four steps:
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Random initialization.} For each atom $a_k$, $B=20$ points
+    are drawn as $x_0 \sim \mathcal{N}\!\left(\mu=a_k,\; \sigma=10\,\text{\AA}\right) \in \mathbb{R}^3$, 
+    producing $N=AB$ initial samples. At this stage, they are not at all on the surface
+  \item \textbf{Gradient descent onto the level set.}
+    Samples are iteratively updated by gradient descent as:
+    \[
+      x_{t+1} = x_t - (\mathrm{SDF}(x_t)-r)\,\nabla_x \mathrm{SDF}(x_t),
+    \]
+    which decreases the squared deviation $(\mathrm{SDF}(x)-r)^2$.
+  \item \textbf{Filtering and uniform subsampling.}
+    Points are kept only if they lie within a small band around the
+    level set and can be pushed outward along $\nabla\mathrm{SDF}$ without
+    re-entering the protein. A grid-based averaging then produces a
+    roughly uniform point cloud with $\sim 6\,000$–$15\,000$ points.
+  \item \textbf{Normals.} Point normals are defined by
+    $$\hat n_i = \nabla\mathrm{SDF}(x_i)/\|\nabla\mathrm{SDF}(x_i)\|$$
+\end{enumerate}
+
+The result of this procedure is a smooth, oriented surface point cloud
+${(x_i,\hat n_i)}_i$ computed on the fly from the input atoms, with no explicit
+meshing. An illustration of the level set $\mathrm{SDF}(x)=r$ and of the gradient
+field of the mean–squared error
+$\tfrac12(\mathrm{SDF}(x)-r)^2$ in a planar slice is shown in
+\Cref{fig:dmasif_surface}. 
+
+\paragraph{Reparametrization trick \& Differentiability}
+A conceptually important claim of the paper is that the whole pipeline 
+is differentiable with respect to the atomic cloud. However, it is not trivial at first glance that step (1) and (3) are.
+But, the sampling step can be \emph{reparametrized} as a function of random seeds and atoms:
+\[
+x_0^{(k,b)} = a_k + 10\,\varepsilon^{(k,b)},\quad \varepsilon \sim \mathcal{N}(0,I).
+\]
+The noise $\varepsilon$ is non-differentiable, but it is treated as \emph{fixed randomness}; 
+the mapping $a_k \mapsto x_0^{(k,b)}$ is just an affine shift.
+Thus, for a given sample, gradients can flow through the identity function: $\partial x_0 / \partial a_k = I$.
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/sdf_mse_loss_grad_w_atoms.png}
+    \caption{$\mathrm{SDF}$ and gradient of $(\mathrm{SDF}(x) - r)^2$ near level set $r=1.05\,$\AA. on a slice of protein, with atom centers. The colormap encodes the value of $\mathrm{SDF}(x)$, while the arrows depict the descent directions that transport off-surface samples towards the target level set.}
+    \label{fig:dmasif_surface}
+\end{figure}
+
+\subsubsection*{Local tangent frames}
+
+Normals alone leave an arbitrary rotation in the tangent plane. For
+convolution to be well-defined and $\SE(3)$-invariant, a consistent local
+frame $(\hat n_i,\hat u_i,\hat v_i)$ must be chosen at each point.
+
+The procedure is:
+\begin{enumerate}[leftmargin=*]
+  \item \textbf{Normal smoothing.} Normals are smoothed with a
+    Gaussian kernel of width $12\,$\AA, which reduces noise and
+    produces a continuous vector field.
+  \item \textbf{Local coordinate frame construction.} Given a unit vector
+    $\hat n_i=(x,y,z)$, a closed-form formula due to \cite{Duff_2017} yields
+    two orthonormal tangents $\hat u_i,\hat v_i$ that vary smoothly with
+    $\hat n_i$ and avoid singularities at the poles. Let
+    $s = \operatorname{sign}(z)$, $a = -1/(s + z)$, and $b = a x y$, then
+    $$\hat{\mathbf{u}}_i = \left[1 + s a x^2, s b, -s x\right], \quad \hat{\mathbf{v}}_i = \left[b, s + a y^2, -y\right]$$
+    This gives a canonical local orthonormal basis up to an in-plane rotation.
+  \item \textbf{Orientation by a learned potential.} To fix the remaining
+    in-plane ambiguity, a scalar potential $P_i$ is predicted from local
+    features via a small MLP \cite{melzi2019}. Its tangent gradient
+    $\nabla_{\mathrm{tan}} P$ is approximated using quasi-geodesic
+    convolutions and used to define a preferred direction in the tangent
+    plane: $\hat u_i$ is aligned with this gradient and
+    $\hat v_i = \hat n_i \times \hat u_i$. This makes frames consistent across the surface and robust to sampling.
+\end{enumerate}
+
+\paragraph{Technical challenges}
+The main technical challenge of the construction of the local coordinate frame 
+is to make it \emph{fast and numerically stable};
+especially avoiding square roots, normalization and branching in inner loops. However, one can derive a closed-form formula for
+the tangent vectors as a function of the normal coordinates, by
+computing the first two columns of a specific rotation matrix taking the z-axis to $\hat n$ \cite{Duff_2017}. We note the formulas do not involve any square root or normalization, but assume the normal is already a unit vector.
+
+\Cref{fig:duff_vs_cross} compares the orientation fields induced by two frame constructions methods on the sphere of normals. The cross-product frame
+(left) exhibits a singular region around the $\pm z$ poles (center of the
+disc $S^2$), where the orientation of $u$ changes abruptly due to the degeneracy of
+$e_z \times n$. In contrast, the Duff frame (right) varies smoothly over most
+of $S^{2}$ and avoids this pole singularity, concentrating the unavoidable
+discontinuity along a narrow seam. This behaviour makes the Duff construction
+numerically more stable for normals close to the global axes and better suited
+as a backbone for surface convolutions.
+
+An illustration on the ubiquitin protein surface of the computed local frames is shown in
+\Cref{fig:dmasif_frames}. The tangent planes are not oriented with a potential yet.
+
+% include image
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/local_coords_system.png}
+    \caption{Local tangent frames on the surface of ubiquitin (PDB ID: 1UBQ), \emph{without} orientation by learned potential.
+    Yellow sphere is local neighborhood of radius 3\,\AA. Arrows are normal (blue), tangent (red) and tangent (green) vectors.}
+    \label{fig:dmasif_frames}
+\end{figure}
+
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/duff_vs_cross_product.png}
+    \caption{Orientation of local tangent frames on the unit sphere of normals. Normals are sampled on a Fibonacci lattice on $S^{2}$. Left: frame constructed by taking $u \propto e_z \times n$ (cross product with the global $z$-axis). Right: frame constructed using the closed-form Duff formula. Each point corresponds to a normal direction; the colormap encodes the orientation (in radians) of the first tangent vector in the local frame with respect to a fixed reference direction in the tangent plane.}
+    \label{fig:duff_vs_cross}
+\end{figure}
+
+\subsection{Defining a geometry on the surface}
+\label{subsec:geometry}
+\paragraph{Quasi-geodesic distance}
+Given the oriented point cloud and tangent frames, dMaSIF approximates
+geodesic neighbourhoods with a \emph{quasi-geodesic distance}
+\[
+d_{ij} = \|x_i-x_j\|\,(2-\langle \hat n_i,\hat n_j\rangle).
+\]
+Two points that are close in Euclidean distance but have very different
+normals (e.g.\ across the protein interior) are penalized by the
+$(2-\langle \hat n_i,\hat n_j\rangle)$ factor, preventing shortcut
+connections.
+
+\paragraph{Limitation of this approach}
+\Cref{fig:dmasif_quasi_geodesic} compares the true mesh geodesic distances with dMaSIF's quasi-geodesic distances on a toy "pocket" surface. The choice of the "pocket" is an overly simple illustration of surface variation on a protein surface. We observe the quasigeodesic cutting through the volume, and the target point has been chosen so it has a normal similar to the source's normal in order to minimize the quasi-geodesic distance. 
+
+This illustrates both the advantage and the limitation of dMaSIF’s quasi-geodesic: the scalar field is smooth and well-behaved; gradients point roughly towards the target, which is good for defining local kernels and frames without expensive geodesic computations. But on strongly concave shapes, it underestimates surface separation across the pocket and can allow information to “leak” across the volume instead of strictly following the manifold geometry. 
+
+Whether this is acceptable depends on the chosen \emph{gaussian kernel radius} $\sigma$ (set to $10$\AA $\,$  in dMaSIF), and \emph{characteristic distances of feature variation and curvature variations on the protein surface}. In other word, to which topological constraints are the interactions on the surface subject to. In practice the authors deliberately accept this approximation and use it explicitly as a local weighting heuristic inside Gaussian kernels to define neighbourhoods, not as a replacement for a true intrinsic geodesic.
+
+%figure
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/geo_vs_quasi_geo_pocket.png}
+    \caption{Heatmaps of Dijkstra's geodesic (left) and Quasi-geodesic (right) distances to source point (red in the center) on toy pocket surface, and on both plots, geodesic and euclidean paths (white, resp. green) to one target point (red).}
+    \label{fig:dmasif_quasi_geodesic}
+\end{figure}
+
+\subsection{Learning features}
+\label{subsec:features}
+\subsubsection*{Chemical features from atoms}
+A novel part of dMaSIF is that the chemical features are learned for each task, which removes one of the preprocessing bottlenecks of MaSIF.
+
+For each sampled surface point $x_i$, chemical descriptors are built from nearby
+atoms:
+
+\begin{enumerate}
+  \item Find the 16 nearest atoms $a_k$.
+  \item For each, construct
+        $\phi_{ik} = [t_k, 1/\|x_i-a_k\|] \in \mathbb{R}^7$, where
+        $t_k$ is a one-hot encoding of the atom type (C, N, O, S, H, Se)
+        and $1/\|x_i-a_k\|$ mimics a decay with the distance.
+  \item Pass each $\phi_{ik}$ through an MLP, sum over $k$, and apply a
+        second MLP to obtain a 6-dimensional chemical feature vector
+        $c_i$.
+\end{enumerate}
+
+Interestingly, the distance to atoms used here is the euclidean, and not a geodesic one.
+Intuitively, this is a learned approximation to electrostatics and
+hydrophobic fields, proportional to the inverse of the distance between particles.
+
+\subsubsection*{Multi-scale curvature features}
+
+Geometric information is captured by multi-scale mean and Gaussian
+curvatures computed in the local tangent frames. For each point and each
+scale $\sigma$ between 1 and 10\,\AA, dMaSIF:
+
+\begin{itemize}[leftmargin=*]
+  \item defines a quasi-geodesic Gaussian window\\
+    $w_\sigma(d_{ij}) = \exp(-d_{ij}^2/(2\sigma^2))$,
+  \item computes local covariance matrices of positions and normals
+    in the tangent plane,
+  \item solves a small $2\times2$ linear system to obtain an approximate
+    shape operator $S_{\sigma,i} = (\lambda^2 I + \text{Cov}_{u,v}(p,p))^{-1}\text{Cov}_{u,v}(p,n)$,
+  \item sets mean curvature $H_{\sigma,i} = \mathrm{tr}(S_{\sigma,i}) = \frac{\kappa_1 + \kappa_2}{2}$
+        and Gaussian curvature $K_{\sigma,i} = \det(S_{\sigma,i}) = \kappa_1 \kappa_2$.
+        Where $\kappa_1,\kappa_2$ are the eigenvalues of $S_{\sigma,i}$.
+\end{itemize}
+
+% motivation of Mean and Gauss
+Fig.~\ref{fig:dmasif_curvatures} illustrates the behaviour of mean and Gaussian
+curvature on a simple surface.  
+Both quantities derive from the local \emph{shape operator}, whose sign
+convention depends on the chosen normal orientation.  
+Following dMaSIF's codebase, the shape operator is constructed using the negative of the outward surface
+normal. Under this convention, the \emph{mean curvature} $H$ is positive on
+inward-bulging, dome-like regions and negative on concave, pocket-like
+areas. The main role of $H$ is therefore to quantify local convexity versus concavity.
+
+The \emph{Gaussian curvature} $K=\kappa_1\kappa_2$ measures intrinsic curvature:
+$K>0$ in elliptic regions where the two principal curvatures have the same sign
+(domelike or bowl-shaped), $K<0$ in hyperbolic, saddle-like regions where they
+differ, and $K\approx 0$ on cylindrical or planar patches. As the product of the
+principal curvatures, $K$ captures the \emph{type} of local shape—cup, ridge,
+saddle—rather than the magnitude of bending.
+
+These curvature patterns correlate strongly with biologically relevant
+surface motifs.  
+\emph{Deep ligand-binding pockets} typically exhibit large negative $H$ and
+strongly positive $K$ at their interior, reflecting bowl-shaped concavity.
+\emph{Protein--protein interaction interfaces} often form broad, shallow
+depressions with mildly negative or near-zero $H$ and regions of negative $K$
+along their rims, corresponding to saddle-like grooves that facilitate shape
+complementarity.
+
+%figure
+\begin{figure}[t]
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/mean_gauss_curvatures_plasma.png}
+    \caption{Mean and Gaussian curvatures on simple surface.}
+    \label{fig:dmasif_curvatures}
+\end{figure}
+
+\subsection{Quasi-geodesic convolution}
+\label{subsec:conv}
+Relative geometry between $x_i$ and $x_j$ is encoded by projecting
+differences onto the local frame at $x_i$:
+\[
+p_{ij} =
+\begin{bmatrix}
+\hat n_i & \hat u_i & \hat v_i
+\end{bmatrix}^\top (x_j-x_i)
+,\qquad
+q_{ij} =
+\begin{bmatrix}
+\hat n_i & \hat u_i & \hat v_i
+\end{bmatrix}^\top (\hat n_j-\hat n_i).
+\]
+Here $p_{ij}$ captures the neighbour’s position in normal/tangent
+coordinates and $q_{ij}$ captures curvature information via normal
+changes.
+
+We can then leverage this relative geometry to define a \emph{convolution operator} which, at point $x_i$ aggregates features from its
+neighbours $\mathcal N(i)$ as
+\[
+f'_i = \sum_{j \in \mathcal N(i)} w(d_{ij})\,\mathrm{MLP}(p_{ij}) \odot f_j,
+\]
+where $w(d_{ij})$ is a Gaussian window on $d_{ij}$, the MLP is a small
+3D filter, and $\odot$ is coordinate-wise multiplication. Because all
+coordinates are expressed in the local frame, this is $\SE(3)$-invariant.
+
+The computational implementation uses PyKeOps \cite{Charlier_2020} to perform these dense
+kernel sums efficiently on GPU, which gives dMaSIF a strong advantage in
+throughput and memory compared to mesh-based MaSIF.
+
+\subsection{End-to-end architecture and tasks}
+
+On the same splits as MaSIF, dMaSIF achieves comparable or slightly
+better ROC-AUC for site prediction and interaction prediction, while
+dramatically reducing preprocessing and inference time thanks to
+on-the-fly surface generation and KeOps-based convolutions.
+%The authors relied on the ROC-AUC to compare their results with existing baselines such as SPPIDER. However, we note that this metric can be optimistic in cases where the classes are not balanced. They mitigated this issue by also relying on the balanced accuracy that is more robust to imbalanced datasets. 
+
+\begin{table*}[t]
+    \centering
+    \caption{Qualitative comparison between MaSIF and dMaSIF.}
+    \label{tab:masif_dmasif}
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{p{0.16\textwidth} p{0.37\textwidth} p{0.37\textwidth}}
+        \toprule
+        \textbf{Aspect} & \textbf{MaSIF} & \textbf{dMaSIF} \\
+        \midrule
+        Input &
+        Solvent-excluded mesh, precomputed. &
+        Oriented point cloud sampled directly from atoms. \\
+        
+        Features &
+        Hand-crafted descriptors (shape index, distance-dependent curvature,
+        hydropathy, electrostatics, H-bond donor/acceptor). &
+        Learned on the fly from atom types and inverse distances; curvatures
+        estimated at multiple scales. \\
+        
+        Coordinates &
+        Geodesic polar coordinates per patch, with a random angular origin. &
+        Local tangent frames from normals; “quasi-geodesic’’ distances and windows. \\
+        
+        Precomputation\ cost &
+        Heavy offline preprocessing (surface meshing, feature computation,
+        patch extraction). &
+        Geometry, features, and neighborhoods computed during
+        training/inference; about $10^3\times$ faster for the same steps. \\
+        \bottomrule
+    \end{tabular}
+\end{table*}
+
+\subsection{Limitations of dMaSIF}
+Despite its improved efficiency and differentiability, dMaSIF comes with its own limitations.
+First, the quasi-geodesic distance $d_{ij}$ is an extrinsic, one-hop heuristic which fails to
+capture true intrinsic separation on highly concave shapes (see \Cref{fig:dmasif_quasi_geodesic}).
+Second, the surface sampling routine is only approximately differentiable in provided software, as full differentiability with respect to atomic point cloud is not needed for the fingerprint generation, but it can be adapted (see Appendix~\ref{leverage_diff}). More broadly, dMaSIF:
+\begin{itemize}
+  \item uses only coarse atom-type information for chemistry, without explicit protonation
+        states or long-range electrostatics;
+  \item relies on hyperparameters such as the smoothing kernel width $\sigma$, and carateristics of the studied proteins.
+\end{itemize}
+
+\section{Physics-Informed Features and Sampling}
+While MaSIF and dMaSIF do not address $\SE(3)$-docking prediction, we present a last method, heavily relying on dMaSIF embedding, that propose a way to not only propose docking site prediction, but also to predict the associated $\SE(3)$ transformation.
+
+\paragraph{Lack of interpretability of dMaSIF features}
+To guide the network toward biologically plausible and interpretable representations, the authors introduce a strong physical inductive bias during feature extraction. Rather than learning abstract vectors, the network is constrained to learn features that respect \emph{Gauss's Law}. This condition is imposed as as soft constraint as a new term in the loss:
+$$l_{Gauss} = \left \| \frac{C}{\varepsilon} - \sum_i f_i\right\|$$
+where $f_i$ are the chemical features on the surface point $x_i$, $C$ the formal charge of the protein and $\varepsilon$ a learnable parameter.
+
+\paragraph{Interaction Refinement via Attention}
+Once surface features are computed, the model refines them to explicitly model the coupling between the two proteins using a dual attention mechanism:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Cross-Attention:} This mechanism compares features between the ligand and the receptor surfaces to identify regions of high geometric and chemical complementarity, effectively highlighting the potential binding interface.
+  \item \textbf{Self-Attention:} Applied locally on each protein surface, this ensures spatial consistency. It acts as a smoothing filter based on the premise that if a surface point detects a binding signal, its neighbors should exhibit a similar signal.
+\end{itemize}
+
+\paragraph{Decoy Generation and Sampling}
+Instead of regressing a single deterministic pose, the model acknowledges the multimodal nature of docking by generating an ensemble of candidate transformations (decoys).
+For every point on the ligand surface, the refined features vote for a potential binding coordinate. From these votes, $K$ candidate transformations are sampled probabilistically based on their predicted confidence, allowing the model to capture multiple valid binding modes.
+
+\subsection{Energy-Based Ranking and Discrimination}
+A major challenge in docking is distinguishing the true binding interface from other geometrically complementary patches. To address this, the generated decoys are ranked by a Discriminator network (simple MLP).
+The scoring function is a combination of two terms:
+\begin{itemize}[leftmargin=*]
+  \item \textbf{Learned Surface Energy:} A score derived from the compatibility of the dMaSIF surface fingerprints.
+  \item \textbf{Van der Waals (VDW) Energy:} A differentiable physical term that explicitly penalizes atomic collisions (steric clashes). 
+  
+\end{itemize}
+By differentiating through this VDW term, the model can backpropagate collision penalties to adjust the atomic representations, suppressing poses that are physically impossible.
+
+\subsection{Limitations}
+Despite its speed and physical grounding, the method presents specific limitations:
+\begin{itemize}[leftmargin=*]
+  \item Rigid Assumption: The method strictly treats proteins as fixed solids, failing to account for conformational changes upon binding (induced fit).
+  \item Ranking Complexity: The discriminator is relatively simple (approx. 15 parameters). It often struggles to correctly rank the near-native pose as the top-1 solution among high-quality decoys.
+  \item Global Constraints: While the Van der Waals term handles collisions, topological constraints are enforced late in the pipeline, potentially wasting computation on invalid initial samples.
+\end{itemize}
+
+\section{Conclusion}
+We studied two approaches for generating protein-surface fingerprints to study binding properties. These deep learning based approaches contrast to classical methods. MaSIF was originally designed to generate fingerprints of protein surfaces based on hand-crafted geometrical and chemical features. Then dMaSIF was developed to address the high computational cost of MaSIF and the limited expressiveness of handcrafted features, leading to a quasi-fully differentiable pipeline to predict surfaces' representations. On top of that, a third paper introduced physics informed docking that leverages dMaSIF to generate binding scores and then uses an energy term to align the surfaces.
+We showed that many design choices were grounded in solid theoretical and practical considerations, that the rotational invariance tied to MaSIF’s angular coordinate system can be broken. Finally, we leveraged dMaSIF for a generative denoising task on atomic point clouds.
+
+
+%bibliography
+\bibliographystyle{ACM-Reference-Format}
+\bibliography{references}
+
+%appendix
+\appendix
+\section{Appendix}
+\subsection{Leveraging the End-to-End Differentiability of dMaSIF}\label{leverage_diff}
+\subsubsection*{Theoritical considerations}
+A compelling feature of dMaSIF, and a significant advantage over the original MaSIF framework, is its end-to-end differentiability. Let $f: \mathbb{R}^{N \times 3} \to \mathbb{R}^d$ denote the full dMaSIF pipeline, which maps input atomic coordinates $\mathcal{X}$ via oriented point cloud generation to an output embedding. Crucially, the function $f$ is differentiable with respect to its input $\mathcal{X}$.
+
+This differentiability provides immediate theoretical benefits regarding model robustness. Provided that the gradients of $f$ remain bounded, the pipeline can be considered locally Lipschitz continuous. This property offers theoretical guarantees on the stability of the model: a bounded perturbation in the input structure (such as geometric noise) results in a bounded variation in the output fingerprint, ensuring the robustness of the learned embeddings.
+
+Furthermore, this property renders dMaSIF particularly suitable for generative tasks, such as inverse protein design. We can frame the recovery of a protein structure from a noisy initialization as a conditional optimization problem. Given a target fingerprint $\mathbf{y}_{\text{target}} = f(\mathcal{X})$ corresponding to a reference protein $\mathcal{X}$, one can learn to recover the geometry $\tilde{\mathcal{X}}$ by minimizing the embedding error:
+\begin{equation}
+    \tilde{\mathcal{X}}^* = \operatorname*{argmin}_{\tilde{\mathcal{X}}} \| f(\tilde{\mathcal{X}}) - \mathbf{y}_{\text{target}} \|_2^2,
+\end{equation}
+where the optimization is initialized with a perturbed structure $\tilde{\mathcal{X}}_0 = \mathcal{X} + \sigma \epsilon$. This process effectively acts as a conditional protein denoiser guided by surface semantics. This task is conceptually related to score-based diffusion models, suggesting that dMaSIF gradients can be leveraged to guide the generation of proteins conditioned on specific functional embeddings.
+
+\subsubsection{Experimental Validation}
+
+To assess the stability of the learned embeddings, we selected a random subset of 20 proteins and computed their fingerprints under varying levels of spatial noise. This experiment serves as a measure of the model's robustness against the geometric noise typically introduced during X-ray crystallography or Cryo-EM. 
+
+\begin{figure}[h]
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/global_robustness_dmasif.pdf}
+    \caption{Robustness analysis of dMaSIF embeddings. Left: Cosine similarity of the embeddings under increasing spatial noise levels. Right: Stability of the binding site prediction score.}
+    \label{fig:global_robustness}
+\end{figure}
+For the generative denoising task, we conducted a case study by overfitting the model to a single target protein, 1L2Y. We present a qualitative visualization of the results below. However, it is important to note certain technical limitations. We observed that the original implementation of dMaSIF does not fully support end-to-end backpropagation from the output embedding back to the input atomic coordinates. Specifically, the gradient flow is interrupted during the surface generation step. Establishing a fully differentiable pipeline would require substantial engineering efforts beyond the scope of this work. Consequently, the preliminary results presented here rely on partial backpropagation and should be interpreted as a proof of concept illustrating the potential of embedding-guided energy minimization.
+
+\begin{figure}[H]
+    \centering
+    \includegraphics[width=0.9\linewidth]{figures/visual_denoising_paper_1L2Y_A.pdf}
+    \caption{Visual progression of the denoising process on protein 1L2Y. The optimization is guided by the dMaSIF embedding loss, partially recovering structural features from a noisy initialization.}
+    \label{fig:visual_denoising}
+\end{figure}
+
+\subsection{How MaSIF builds meshes}
+\label{app:mesh}
+MaSIF first protonates the structure, then feeds atom centers and radii to Michel Sanner’s Molecular Surface (MSMS), 
+which constructs the classical solvent-excluded surface (SES) with a morphological closing of the union of the atom sphere.
+$$\text{SES} = \partial\Big[\big(\bigcup_k B(a_k,r_k)\big) \oplus B(0,r_p)\Big] \ominus B(0,r_p)$$
+
+Where:
+\begin{itemize}
+    \item $\partial(A)$ denotes the boundary of a set $A$.
+    \item $\oplus$ the Minkowski sum: $B(a_k, r_k)\oplus B(0, r_p)=B(a_k, r_k + r_p),$
+    \item $\ominus$ denotes the erosion operation: $A \ominus B(0, r_p) = \{ x : B(x, r_p) \subseteq A \}$
+\end{itemize}
+
+ Intuitively it rolls a
+water probe (sphere of radius $r_p=1.5$\AA) around the union of spheres. Then it triangulates. the resulting boundary at a 
+target density of $3$, followed by mesh regularization to $\sim 1 \text{\AA}$ resolution. 
+
+Geometrically, this yields a smooth envelope that closely follows exposed atoms, 
+rounds off narrow crevices where water cannot fit, and seals off buried micro-cavities; 
+the resulting SES is then triangulated by MSMS at a chosen vertex density (e.g. 3 vertices/($\text{\AA}^2$)).
+An interesting remark comes from \cite{masif2019}. It mentions artifacts in the
+MaSIF's ground-truth meshes from MSMS when proteins have parts with missing densities.
+  
+
+
+\subsection{The $\mathrm{SDF}$ is a soft minimum}
+\label{app:SDF}
+Why does $\mathrm{SDF}(x)$ approximate $\min_k \|x-a_k\|$ ?
+Consider the simpler case where all atoms have the same radius $\sigma_k=\tau$.
+Then let $y_k=\|x-a_k\|$, let $m= \min_k y_k$ reached at $k^*$, and write:
+\[
+\sum_{k=1}^A e^{-y_k/\tau}
+= e^{-m/\tau}\Bigl(1 + \sum_{k\neq k^*} e^{-(y_k - m)/\tau}\Bigr),
+\]
+So
+\[
+-\tau \log\!\Bigl(\sum_k e^{-y_k/\tau}\Bigr)
+= m - \tau \log\!\Bigl(1 + \sum_{k\neq k^*} e^{-(y_k - m)/\tau}\Bigr).
+\]
+
+Now each of the $A-1$ terms $e^{-(y_k-m)/\tau} \le 1$
+
+Hence
+\[
+0 \;\le\; \tau \log\!\Bigl(1 + \sum_{k\neq k^*} e^{-(y_k - m)/\tau}\Bigr)
+\;\le\; \tau \log A,
+\]
+so
+\[
+m - \tau\log A \;\le\; \tilde d_\tau(x) \;\le\; m.
+\]
+
+As $\tau \to 0^+$, the correction term $\tau\log A \to 0$, so
+\[
+\tilde d_\tau(x) \longrightarrow \min_k \|x-a_k\|.
+\]
+
+And in this simpler case, for fixed small $\tau$, SDF is a  \emph{smooth, differentiable} approximation of the minimum.
+
+
+\end{document}
