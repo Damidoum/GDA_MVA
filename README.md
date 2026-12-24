@@ -34,11 +34,18 @@ The experiments were originally developed in an Onyxia Datalab VS Code GPU works
 1. Create a workspace using the `vscode-python-gpu` template.
 2. Allocate at least 20 GB of persistent storage.
 3. Launch the workspace.
-4. Execute the first section of `setup_onyxia_gda.sh`, up to the `exit` command, to install Miniconda.
-5. Open a new terminal and execute the remaining section to create and configure the `dmasif` Conda environment.
+4. Open a Bash terminal and execute the first section of
+   `setup_onyxia_gda.sh`, up to the `exit` command.
+   This installs Miniconda and closes the terminal to apply changes.
+5. Open a new terminal and execute the remaining section to:
+   - Create the `dmasif` Conda environment.
+   - Activate the environment.
+   - Install all required dependencies.
 6. Explore and execute the notebooks in `2_dmasif_explanation/`.
 
-Miniconda is installed in `/home/onyxia/work`, a persistent directory.
+**Note:** Miniconda is installed in `/home/onyxia/work`.
+Since this directory is persistent, the Miniconda installation
+normally needs to be performed only once per environment template.
 
 ### Molecular preprocessing
 
