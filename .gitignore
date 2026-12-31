@@ -60,7 +60,6 @@ cover/
 *.pot
 
 # Django stuff:
-*.log
 local_settings.py
 db.sqlite3
 db.sqlite3-journal
@@ -210,7 +209,7 @@ marimo/_static/
 marimo/_lsp/
 __marimo__/
 
-# latex 
+# LaTeX compilation artifacts
 *.aux
 *.bbl
 *.blg
@@ -229,11 +228,16 @@ __marimo__/
 *.snm
 *.vrb
 *.xdv
+*.bak
 
-main.pdf
+# LaTeX build directory
+/report/build/
 
-# latex template folder
-latex/acm_siggraph_templates
+# Generated intermediate results
+**/outputs/
+**/generated_figures/
+
+# Temporary files
+*.tmp
 
 .DS_Store
-latex/.DS_Store
